@@ -2,12 +2,12 @@
 
 > Baoooooooooooo
 
-A simple global geolocation finder
+A simple global geolocation finder as SQLite
 
 ## Example
 
 ```ts
-import { GeoBao } from "geobao"
+import { GeoBao } from "geobao-sqlite"
 
 const pos = {
   long: 126.978,
