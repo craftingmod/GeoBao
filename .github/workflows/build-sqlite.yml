@@ -1,0 +1,42 @@
+name: Build SQLite
+
+on:
+  workflow_dispatch:
+    inputs:
+      alt_langs:
+        description: "포함할 alternateNames 언어 코드 (쉼표 구분)"
+        required: false
+        default: "ko,en"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build SQLite database
+        env:
+          ALT_LANGS: ${{ inputs.alt_langs || 'ko,en' }}
+        run: bun run fetch
+
+      - name: Upload SQLite artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: geobao-sqlite
+          path: data/geobao.sqlite
+          if-no-files-found: error
+          retention-days: 7
