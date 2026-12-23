@@ -1,6 +1,6 @@
 {
   "name": "geobao-sqlite",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "module": "dist/index.js",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -25,7 +25,7 @@
   ],
   "scripts": {
     "typecheck": "bun check",
-    "build": "bun build src/index.ts --outdir dist --target node --format esm --external bun:sqlite --external node:sqlite && bunx tsc -p tsconfig.json",
+    "build": "bun build src/index.ts --outdir dist --target node --format esm --external bun:sqlite --external node:sqlite && bunx tsc -p tsconfig.build.json",
     "fetch": "bun run src/fetch.ts"
   },
   "devDependencies": {
