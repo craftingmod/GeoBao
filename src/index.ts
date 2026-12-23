@@ -1,13 +1,23 @@
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
 export {
-  DEFAULT_DB_PATH,
   GeoBao,
   type GeoResult,
   type ReverseGeocodeOptions,
+  type SqliteDatabase,
+  type SqliteStatement,
 } from "./lookup.ts"
 
 if (import.meta.main) {
   const { GeoBao } = await import("./lookup.ts")
-  const geo = new GeoBao()
+  const dbPath = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "data",
+    "geobao.sqlite",
+  )
+  const geo = new GeoBao(dbPath)
 
   const samples: Array<[string, number, number]> = [
     ["Seoul", 126.978, 37.5665],
@@ -17,7 +27,13 @@ if (import.meta.main) {
   ]
 
   for (const [label, lon, lat] of samples) {
-    const result = geo.reverseGeocode(lon, lat, { lang: "ko" })
+    const result = geo.reverseGeocode({
+      latitude: lat,
+      longitude: lon,
+    }, { lang: "ko" })
+
+    console.log(result == null ? "없음" : `${result.country}/${result.city}`)
+
     console.log(`${label} (${lon}, ${lat}) ->`, result)
   }
 

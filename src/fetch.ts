@@ -1,31 +1,59 @@
 import { Database } from "bun:sqlite"
-import { copyFile, mkdir, rename, rm } from "node:fs/promises"
+import { mkdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 
 const GEONAMES_BASE = "https://download.geonames.org/export/dump"
 
-const CITIES_URL = `${GEONAMES_BASE}/cities15000.zip`
 const ALT_NAMES_URL = `${GEONAMES_BASE}/alternateNamesV2.zip`
 const COUNTRY_INFO_URL = `${GEONAMES_BASE}/countryInfo.txt`
 
-const CACHE_DIR = join(import.meta.dir, "..", ".cache", "geonames")
-const DATA_DIR = join(import.meta.dir, "..", "data")
-const DB_PATH = join(DATA_DIR, "geobao.sqlite")
-const TMP_DB_PATH = `${DB_PATH}.tmp`
+export const CITIES_DATASETS = [500, 1000, 5000, 15000] as const
+export type CitiesDataset = (typeof CITIES_DATASETS)[number]
 
-// ALT_LANGS 환경변수로 포함할 언어 코드 조정 가능 (예: ALT_LANGS=ko,en,ja)
-const TARGET_LANGS = new Set(
-  (process.env.ALT_LANGS ?? "ko,en")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean),
-)
+const DEFAULT_CACHE_DIR = join(import.meta.dir, "..", ".cache", "geonames")
+const DEFAULT_DATA_DIR = join(import.meta.dir, "..", "data")
+const DEFAULT_DB_PATH = join(DEFAULT_DATA_DIR, "geobao.sqlite")
 
-const FORCE_DOWNLOAD = process.argv.includes("--force")
+export interface FetchGeobaoOptions {
+  /** GeoNames cities dataset threshold (default: `CITIES_DATASET` env var or `15000`). */
+  cities?: CitiesDataset
+  /** Language codes to include from alternateNames (default: `ALT_LANGS` env var or `["ko", "en"]`). */
+  langs?: string[]
+  /** Cache directory for downloaded and extracted files (default: `.cache/geonames`). */
+  cacheDir?: string
+  /** Ignore cached files and force re-download/re-extraction (default: `false`). */
+  force?: boolean
+}
 
-async function downloadFile(url: string, dest: string): Promise<void> {
+export interface FetchGeobaoResult {
+  countries: number
+  cities: number
+  altNames: number
+  elapsedSec: number
+}
+
+function resolveCitiesDataset(cities?: CitiesDataset): CitiesDataset {
+  const raw = cities ?? Number.parseInt(process.env.CITIES_DATASET ?? "15000", 10)
+  if ((CITIES_DATASETS as readonly number[]).includes(raw)) {
+    return raw as CitiesDataset
+  }
+  throw new RangeError(
+    `Invalid cities dataset: ${raw}. Expected one of ${CITIES_DATASETS.join(", ")}.`,
+  )
+}
+
+function resolveLangs(langs?: string[]): Set<string> {
+  const list = langs ?? (process.env.ALT_LANGS ?? "ko,en").split(",")
+  return new Set(list.map((s) => s.trim()).filter(Boolean))
+}
+
+async function downloadFile(
+  url: string,
+  dest: string,
+  force: boolean,
+): Promise<void> {
   const file = Bun.file(dest)
-  if (!FORCE_DOWNLOAD && (await file.exists())) {
+  if (!force && (await file.exists())) {
     console.log(`[skip] cached: ${dest}`)
     return
   }
@@ -70,9 +98,11 @@ async function extractZip(
   zipPath: string,
   expectedFile: string,
   entryName: string,
+  cacheDir: string,
+  force: boolean,
 ): Promise<void> {
   const file = Bun.file(expectedFile)
-  if (!FORCE_DOWNLOAD && (await file.exists())) {
+  if (!force && (await file.exists())) {
     const expectedSize = await getZipEntrySize(zipPath, entryName)
     if (expectedSize !== null && file.size === expectedSize) {
       console.log(`[skip] extracted: ${expectedFile}`)
@@ -86,7 +116,7 @@ async function extractZip(
 
   console.log(`[extract] ${zipPath}`)
   const zipFile = new Bun.Archive(Bun.file(zipPath))
-  const extractedFiles = await zipFile.extract(CACHE_DIR)
+  const extractedFiles = await zipFile.extract(cacheDir)
 
   if (extractedFiles === 0) {
     await rm(expectedFile, { force: true })
@@ -125,19 +155,19 @@ async function* readLines(filePath: string): AsyncGenerator<string> {
 }
 
 function initSchema(db: Database): void {
-  db.exec(`
+  db.run(`
     PRAGMA journal_mode = OFF;
     PRAGMA synchronous = OFF;
     PRAGMA temp_store = MEMORY;
     PRAGMA cache_size = -65536;
 
-    CREATE TABLE countries (
+    CREATE TABLE IF NOT EXISTS countries (
       code TEXT PRIMARY KEY,
       geoname_id INTEGER,
       name TEXT NOT NULL
     );
 
-    CREATE TABLE cities (
+    CREATE TABLE IF NOT EXISTS cities (
       geoname_id INTEGER PRIMARY KEY,
       name TEXT NOT NULL,
       ascii_name TEXT NOT NULL,
@@ -147,7 +177,7 @@ function initSchema(db: Database): void {
       population INTEGER NOT NULL
     );
 
-    CREATE TABLE alt_names (
+    CREATE TABLE IF NOT EXISTS alt_names (
       geoname_id INTEGER NOT NULL,
       lang TEXT NOT NULL,
       name TEXT NOT NULL,
@@ -270,14 +300,15 @@ async function importAltNames(
   db: Database,
   altNamesPath: string,
   targetIds: Set<number>,
-): Promise<void> {
-  if (TARGET_LANGS.size === 0) {
+  targetLangs: Set<string>,
+): Promise<number> {
+  if (targetLangs.size === 0) {
     console.log("[skip] alt_names (no languages selected)")
-    return
+    return 0
   }
 
   console.log(
-    `[db] scanning alternateNamesV2.txt for langs: ${[...TARGET_LANGS].join(", ")}`,
+    `[db] scanning alternateNamesV2.txt for langs: ${[...targetLangs].join(", ")}`,
   )
 
   // geonameId -> lang -> { name, score }
@@ -302,7 +333,7 @@ async function importAltNames(
     const lang = cols[2]
     const altName = cols[3]
 
-    if (!rawId || !lang || !altName || !TARGET_LANGS.has(lang)) continue
+    if (!rawId || !lang || !altName || !targetLangs.has(lang)) continue
 
     const geonameId = Number.parseInt(rawId, 10)
     if (!targetIds.has(geonameId)) continue
@@ -336,61 +367,94 @@ async function importAltNames(
   console.log(
     `[db] alt_names inserted: ${bestNames.size} (scanned ${scanned.toLocaleString()} rows)`,
   )
+  return bestNames.size
 }
 
-async function main(): Promise<void> {
+/**
+ * Downloads and parses GeoNames data into the provided SQLite `Database`.
+ * Does not close the caller-provided `db` instance.
+ */
+export async function fetchGeobaoData(
+  db: Database,
+  options: FetchGeobaoOptions = {},
+): Promise<FetchGeobaoResult> {
   const startedAt = performance.now()
+  const cacheDir = options.cacheDir ?? DEFAULT_CACHE_DIR
+  const force = options.force ?? false
+  const citiesDataset = resolveCitiesDataset(options.cities)
+  const targetLangs = resolveLangs(options.langs)
 
-  await mkdir(CACHE_DIR, { recursive: true })
-  await mkdir(DATA_DIR, { recursive: true })
+  const citiesZipName = `cities${citiesDataset}.zip`
+  const citiesTxtName = `cities${citiesDataset}.txt`
+  const citiesUrl = `${GEONAMES_BASE}/${citiesZipName}`
 
-  const citiesZip = join(CACHE_DIR, "cities15000.zip")
-  const citiesTxt = join(CACHE_DIR, "cities15000.txt")
-  const altNamesZip = join(CACHE_DIR, "alternateNamesV2.zip")
-  const altNamesTxt = join(CACHE_DIR, "alternateNamesV2.txt")
-  const countryInfoTxt = join(CACHE_DIR, "countryInfo.txt")
+  await mkdir(cacheDir, { recursive: true })
+
+  const citiesZip = join(cacheDir, citiesZipName)
+  const citiesTxt = join(cacheDir, citiesTxtName)
+  const altNamesZip = join(cacheDir, "alternateNamesV2.zip")
+  const altNamesTxt = join(cacheDir, "alternateNamesV2.txt")
+  const countryInfoTxt = join(cacheDir, "countryInfo.txt")
 
   await Promise.all([
-    downloadFile(CITIES_URL, citiesZip),
-    downloadFile(COUNTRY_INFO_URL, countryInfoTxt),
-    downloadFile(ALT_NAMES_URL, altNamesZip),
+    downloadFile(citiesUrl, citiesZip, force),
+    downloadFile(COUNTRY_INFO_URL, countryInfoTxt, force),
+    downloadFile(ALT_NAMES_URL, altNamesZip, force),
   ])
 
   await Promise.all([
-    extractZip(citiesZip, citiesTxt, "cities15000.txt"),
-    extractZip(altNamesZip, altNamesTxt, "alternateNamesV2.txt"),
+    extractZip(citiesZip, citiesTxt, citiesTxtName, cacheDir, force),
+    extractZip(
+      altNamesZip,
+      altNamesTxt,
+      "alternateNamesV2.txt",
+      cacheDir,
+      force,
+    ),
   ])
 
-  await rm(TMP_DB_PATH, { force: true })
+  initSchema(db)
+
+  const countryIds = await importCountries(db, countryInfoTxt)
+  const cityIds = await importCities(db, citiesTxt)
+
+  const targetIds = new Set<number>(cityIds)
+  for (const id of countryIds) targetIds.add(id)
+
+  const altNames = await importAltNames(db, altNamesTxt, targetIds, targetLangs)
+
+  console.log("[db] creating indexes and optimizing...")
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_cities_lat_lon ON cities(lat, lon);
+    CREATE INDEX IF NOT EXISTS idx_countries_geoname_id ON countries(geoname_id);
+    VACUUM;
+  `)
+
+  return {
+    countries: countryIds.size,
+    cities: cityIds.size,
+    altNames,
+    elapsedSec: (performance.now() - startedAt) / 1000,
+  }
+}
+
+if (import.meta.main) {
+  await mkdir(DEFAULT_DATA_DIR, { recursive: true })
   const db = new Database(":memory:")
 
   try {
-    initSchema(db)
+    const result = await fetchGeobaoData(db, {
+      force: process.argv.includes("--force"),
+    })
 
-    const countryIds = await importCountries(db, countryInfoTxt)
-    const cityIds = await importCities(db, citiesTxt)
+    await rm(DEFAULT_DB_PATH, { force: true })
+    await Bun.write(DEFAULT_DB_PATH, db.serialize())
 
-    const targetIds = new Set<number>(cityIds)
-    for (const id of countryIds) targetIds.add(id)
-
-    await importAltNames(db, altNamesTxt, targetIds)
-
-    console.log("[db] creating indexes and optimizing...")
-    db.run(`
-      CREATE INDEX idx_cities_lat_lon ON cities(lat, lon);
-      CREATE INDEX idx_countries_geoname_id ON countries(geoname_id);
-      VACUUM;
-    `)
-
-    await rm(DB_PATH, { force: true })
-    await Bun.write(DB_PATH, db.serialize())
+    const sizeMB = ((await Bun.file(DEFAULT_DB_PATH).size) / 1024 / 1024).toFixed(2)
+    console.log(
+      `[ready] ${DEFAULT_DB_PATH} (${sizeMB} MB) built in ${result.elapsedSec.toFixed(1)}s`,
+    )
   } finally {
     db.close()
   }
-
-  const sizeMB = ((await Bun.file(DB_PATH).size) / 1024 / 1024).toFixed(2)
-  const elapsedSec = ((performance.now() - startedAt) / 1000).toFixed(1)
-  console.log(`[ready] ${DB_PATH} (${sizeMB} MB) built in ${elapsedSec}s`)
 }
-
-await main()

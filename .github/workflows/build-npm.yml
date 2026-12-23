@@ -1,0 +1,61 @@
+name: Build npm Artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      cities:
+        description: "GeoNames cities 데이터셋 인구 기준"
+        required: false
+        default: "15000"
+        type: choice
+        options:
+          - "500"
+          - "1000"
+          - "5000"
+          - "15000"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Build dist (index.js & .d.ts)
+        run: bun run build
+
+      - name: Build SQLite database (ko, en)
+        env:
+          CITIES_DATASET: ${{ inputs.cities || '15000' }}
+          ALT_LANGS: ko,en
+        run: bun run fetch
+
+      - name: Upload npm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: geobao-npm
+          path: |
+            dist/index.js
+            dist/*.d.ts
+            data/geobao.sqlite
+            package.json
+            README.md
+            ATTRIBUTION.txt
+            LICENSE
+          if-no-files-found: warn
+          retention-days: 7

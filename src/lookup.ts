@@ -1,17 +1,27 @@
-import { Database } from "bun:sqlite"
-import { join } from "node:path"
+import { createRequire } from "node:module"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 
-export const DEFAULT_DB_PATH = join(
-  import.meta.dir,
-  "..",
-  "data",
-  "geobao.sqlite",
-)
+const require = createRequire(import.meta.url)
+const MODULE_DIR =
+  "dir" in import.meta && typeof import.meta.dir === "string"
+    ? import.meta.dir
+    : dirname(fileURLToPath(import.meta.url))
+const DEFAULT_DB_PATH = join(MODULE_DIR, "..", "data", "geobao.sqlite")
+
+export interface SqliteStatement {
+  all(...params: unknown[]): unknown[]
+}
+
+export interface SqliteDatabase {
+  prepare(sql: string): SqliteStatement
+  close(): void
+}
 
 export interface ReverseGeocodeOptions {
-  /** 다국어 표시 이름 (예: "ko", "en"). 미지정 또는 없으면 기본 이름 사용 */
+  /** Preferred display language code (e.g. `"ko"`, `"en"`). Falls back to the default name when omitted or unavailable. */
   lang?: string
-  /** 최대 허용 거리(km). 초과하면 null 반환 */
+  /** Maximum allowed distance in kilometers. Returns `null` if the nearest city is farther away. */
   maxDistanceKm?: number
 }
 
@@ -39,6 +49,26 @@ interface CityRow {
 const EARTH_RADIUS_KM = 6371
 const DEG_TO_RAD = Math.PI / 180
 const EXPAND_STEPS_DEG = [0.5, 2, 5, 15, 45]
+
+function openDatabase(dbPath: string): SqliteDatabase {
+  if ("Bun" in globalThis) {
+    const { Database } = require("bun:sqlite") as {
+      Database: new (
+        path: string,
+        opts?: { readonly?: boolean },
+      ) => SqliteDatabase
+    }
+    return new Database(dbPath, { readonly: true })
+  }
+
+  const { DatabaseSync } = require("node:sqlite") as {
+    DatabaseSync: new (
+      path: string,
+      opts?: { readOnly?: boolean },
+    ) => SqliteDatabase
+  }
+  return new DatabaseSync(dbPath, { readOnly: true })
+}
 
 function haversineKm(
   lon1: number,
@@ -77,8 +107,8 @@ function buildSelectSQL(withLang: boolean): string {
         c.population
       FROM cities c
       LEFT JOIN countries co ON co.code = c.country_code
-      LEFT JOIN alt_names ac ON ac.geoname_id = c.geoname_id AND ac.lang = $lang
-      LEFT JOIN alt_names an ON an.geoname_id = co.geoname_id AND an.lang = $lang
+      LEFT JOIN alt_names ac ON ac.geoname_id = c.geoname_id AND ac.lang = ?
+      LEFT JOIN alt_names an ON an.geoname_id = co.geoname_id AND an.lang = ?
     `
   }
 
@@ -97,62 +127,49 @@ function buildSelectSQL(withLang: boolean): string {
 }
 
 export class GeoBao {
-  private readonly db: Database
-  private readonly stmtBoxDefault
-  private readonly stmtBoxLang
-  private readonly stmtWrapDefault
-  private readonly stmtWrapLang
-  private readonly stmtAllDefault
-  private readonly stmtAllLang
+  private readonly db: SqliteDatabase
+  private readonly ownsDb: boolean
+  private readonly stmtBoxDefault: SqliteStatement
+  private readonly stmtBoxLang: SqliteStatement
+  private readonly stmtWrapDefault: SqliteStatement
+  private readonly stmtWrapLang: SqliteStatement
+  private readonly stmtAllDefault: SqliteStatement
+  private readonly stmtAllLang: SqliteStatement
 
-  constructor(dbPath: string = DEFAULT_DB_PATH) {
-    this.db = new Database(dbPath, { readonly: true })
+  /**
+   * Creates a new `GeoBao` lookup instance.
+   * @param dbOrPath Path to the SQLite database file, or an existing `bun:sqlite` / `node:sqlite` database instance. Defaults to the bundled `data/geobao.sqlite`.
+   */
+  constructor(dbOrPath: string | SqliteDatabase = DEFAULT_DB_PATH) {
+    if (typeof dbOrPath === "string") {
+      this.db = openDatabase(dbOrPath)
+      this.ownsDb = true
+    } else {
+      this.db = dbOrPath
+      this.ownsDb = false
+    }
 
     const baseDefault = buildSelectSQL(false)
     const baseLang = buildSelectSQL(true)
-    const boxWhere = `WHERE c.lat BETWEEN $minLat AND $maxLat AND c.lon BETWEEN $minLon AND $maxLon`
-    const wrapWhere = `WHERE c.lat BETWEEN $minLat AND $maxLat AND (c.lon >= $minLon OR c.lon <= $maxLon)`
+    const boxWhere = `WHERE c.lat BETWEEN ? AND ? AND c.lon BETWEEN ? AND ?`
+    const wrapWhere = `WHERE c.lat BETWEEN ? AND ? AND (c.lon >= ? OR c.lon <= ?)`
 
-    this.stmtBoxDefault = this.db.prepare<
-      CityRow,
-      { $minLat: number; $maxLat: number; $minLon: number; $maxLon: number }
-    >(`${baseDefault} ${boxWhere}`)
-    this.stmtBoxLang = this.db.prepare<
-      CityRow,
-      {
-        $lang: string
-        $minLat: number
-        $maxLat: number
-        $minLon: number
-        $maxLon: number
-      }
-    >(`${baseLang} ${boxWhere}`)
-    this.stmtWrapDefault = this.db.prepare<
-      CityRow,
-      { $minLat: number; $maxLat: number; $minLon: number; $maxLon: number }
-    >(`${baseDefault} ${wrapWhere}`)
-    this.stmtWrapLang = this.db.prepare<
-      CityRow,
-      {
-        $lang: string
-        $minLat: number
-        $maxLat: number
-        $minLon: number
-        $maxLon: number
-      }
-    >(`${baseLang} ${wrapWhere}`)
-    this.stmtAllDefault = this.db.prepare<CityRow, []>(baseDefault)
-    this.stmtAllLang = this.db.prepare<CityRow, { $lang: string }>(baseLang)
+    this.stmtBoxDefault = this.db.prepare(`${baseDefault} ${boxWhere}`)
+    this.stmtBoxLang = this.db.prepare(`${baseLang} ${boxWhere}`)
+    this.stmtWrapDefault = this.db.prepare(`${baseDefault} ${wrapWhere}`)
+    this.stmtWrapLang = this.db.prepare(`${baseLang} ${wrapWhere}`)
+    this.stmtAllDefault = this.db.prepare(baseDefault)
+    this.stmtAllLang = this.db.prepare(baseLang)
   }
 
   /**
-   * 경도(longitude), 위도(latitude)로 가장 가까운 도시와 국가 이름을 반환합니다.
+   * Returns the nearest city and country for the given longitude and latitude.
    */
   reverseGeocode(
-    longitude: number,
-    latitude: number,
+    loc: { longitude: number, latitude: number },
     options: ReverseGeocodeOptions = {},
   ): GeoResult | null {
+    const { longitude, latitude } = loc
     if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) {
       throw new RangeError("longitude and latitude must be finite numbers")
     }
@@ -173,69 +190,47 @@ export class GeoBao {
       const deltaLon = Math.min(180, deltaLat / cosLat)
 
       if (deltaLon >= 180) {
-        candidates = lang
-          ? this.stmtBoxLang.all({
-              $lang: lang,
-              $minLat: minLat,
-              $maxLat: maxLat,
-              $minLon: -180,
-              $maxLon: 180,
-            })
-          : this.stmtBoxDefault.all({
-              $minLat: minLat,
-              $maxLat: maxLat,
-              $minLon: -180,
-              $maxLon: 180,
-            })
+        candidates = (
+          lang
+            ? this.stmtBoxLang.all(lang, lang, minLat, maxLat, -180, 180)
+            : this.stmtBoxDefault.all(minLat, maxLat, -180, 180)
+        ) as CityRow[]
       } else {
         const minLon = lon - deltaLon
         const maxLon = lon + deltaLon
 
         if (minLon < -180) {
-          candidates = lang
-            ? this.stmtWrapLang.all({
-                $lang: lang,
-                $minLat: minLat,
-                $maxLat: maxLat,
-                $minLon: minLon + 360,
-                $maxLon: maxLon,
-              })
-            : this.stmtWrapDefault.all({
-                $minLat: minLat,
-                $maxLat: maxLat,
-                $minLon: minLon + 360,
-                $maxLon: maxLon,
-              })
+          candidates = (
+            lang
+              ? this.stmtWrapLang.all(
+                  lang,
+                  lang,
+                  minLat,
+                  maxLat,
+                  minLon + 360,
+                  maxLon,
+                )
+              : this.stmtWrapDefault.all(minLat, maxLat, minLon + 360, maxLon)
+          ) as CityRow[]
         } else if (maxLon > 180) {
-          candidates = lang
-            ? this.stmtWrapLang.all({
-                $lang: lang,
-                $minLat: minLat,
-                $maxLat: maxLat,
-                $minLon: minLon,
-                $maxLon: maxLon - 360,
-              })
-            : this.stmtWrapDefault.all({
-                $minLat: minLat,
-                $maxLat: maxLat,
-                $minLon: minLon,
-                $maxLon: maxLon - 360,
-              })
+          candidates = (
+            lang
+              ? this.stmtWrapLang.all(
+                  lang,
+                  lang,
+                  minLat,
+                  maxLat,
+                  minLon,
+                  maxLon - 360,
+                )
+              : this.stmtWrapDefault.all(minLat, maxLat, minLon, maxLon - 360)
+          ) as CityRow[]
         } else {
-          candidates = lang
-            ? this.stmtBoxLang.all({
-                $lang: lang,
-                $minLat: minLat,
-                $maxLat: maxLat,
-                $minLon: minLon,
-                $maxLon: maxLon,
-              })
-            : this.stmtBoxDefault.all({
-                $minLat: minLat,
-                $maxLat: maxLat,
-                $minLon: minLon,
-                $maxLon: maxLon,
-              })
+          candidates = (
+            lang
+              ? this.stmtBoxLang.all(lang, lang, minLat, maxLat, minLon, maxLon)
+              : this.stmtBoxDefault.all(minLat, maxLat, minLon, maxLon)
+          ) as CityRow[]
         }
       }
 
@@ -243,9 +238,9 @@ export class GeoBao {
     }
 
     if (candidates.length === 0) {
-      candidates = lang
-        ? this.stmtAllLang.all({ $lang: lang })
-        : this.stmtAllDefault.all()
+      candidates = (
+        lang ? this.stmtAllLang.all(lang, lang) : this.stmtAllDefault.all()
+      ) as CityRow[]
     }
 
     let best: CityRow | null = null
@@ -280,6 +275,8 @@ export class GeoBao {
   }
 
   close(): void {
-    this.db.close()
+    if (this.ownsDb) {
+      this.db.close()
+    }
   }
 }

@@ -1,0 +1,18 @@
+GeoBao Data Attribution
+========================
+
+The SQLite database built by GeoBao contains data from GeoNames
+(https://www.geonames.org/), downloaded from:
+https://download.geonames.org/export/dump/
+
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Modifications:
+Selected subsets (cities500-cities15000, countryInfo.txt, and filtered
+alternateNamesV2.txt entries by language) are converted and indexed into
+SQLite format.
+
+Disclaimer:
+GeoNames data is provided "as is" without warranty or any representation
+of accuracy, timeliness, or completeness.

@@ -1,13 +1,29 @@
 {
   "name": "geobao",
-  "module": "index.ts",
+  "module": "dist/index.js",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "type": "module",
-  "private": true,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "data/geobao.sqlite",
+    "ATTRIBUTION.txt",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "typecheck": "bun check",
+    "build": "bun build src/index.ts --outdir dist --target node --format esm --external bun:sqlite --external node:sqlite && bunx tsc -p tsconfig.json",
     "fetch": "bun run src/fetch.ts"
   },
   "devDependencies": {
+    "@tsconfig/bun": "^1.0.12",
     "@types/bun": "latest"
   },
   "peerDependencies": {
