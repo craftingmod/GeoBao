@@ -33,7 +33,8 @@ export interface FetchGeobaoResult {
 }
 
 function resolveCitiesDataset(cities?: CitiesDataset): CitiesDataset {
-  const raw = cities ?? Number.parseInt(process.env.CITIES_DATASET ?? "15000", 10)
+  const raw =
+    cities ?? Number.parseInt(process.env.CITIES_DATASET ?? "15000", 10)
   if ((CITIES_DATASETS as readonly number[]).includes(raw)) {
     return raw as CitiesDataset
   }
@@ -450,7 +451,11 @@ if (import.meta.main) {
     await rm(DEFAULT_DB_PATH, { force: true })
     await Bun.write(DEFAULT_DB_PATH, db.serialize())
 
-    const sizeMB = ((await Bun.file(DEFAULT_DB_PATH).size) / 1024 / 1024).toFixed(2)
+    const sizeMB = (
+      (await Bun.file(DEFAULT_DB_PATH).size) /
+      1024 /
+      1024
+    ).toFixed(2)
     console.log(
       `[ready] ${DEFAULT_DB_PATH} (${sizeMB} MB) built in ${result.elapsedSec.toFixed(1)}s`,
     )

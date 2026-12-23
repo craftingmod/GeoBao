@@ -166,7 +166,7 @@ export class GeoBao {
    * Returns the nearest city and country for the given longitude and latitude.
    */
   reverseGeocode(
-    loc: { longitude: number, latitude: number },
+    loc: { longitude: number; latitude: number },
     options: ReverseGeocodeOptions = {},
   ): GeoResult | null {
     const { longitude, latitude } = loc

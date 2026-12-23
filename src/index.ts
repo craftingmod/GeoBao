@@ -27,10 +27,13 @@ if (import.meta.main) {
   ]
 
   for (const [label, lon, lat] of samples) {
-    const result = geo.reverseGeocode({
-      latitude: lat,
-      longitude: lon,
-    }, { lang: "ko" })
+    const result = geo.reverseGeocode(
+      {
+        latitude: lat,
+        longitude: lon,
+      },
+      { lang: "ko" },
+    )
 
     console.log(result == null ? "없음" : `${result.country}/${result.city}`)
 
